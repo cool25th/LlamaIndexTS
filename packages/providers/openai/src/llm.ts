@@ -15,6 +15,7 @@ import {
 import { extractText } from "@llamaindex/core/utils";
 import {
   isZodSchema,
+  makeJsonSchemaStrict,
   parseSchema,
   zodToJsonSchema,
   type ZodInfer,
@@ -493,9 +494,34 @@ function zodResponseFormat<ZodInput extends ZodSchema>(
         ...props,
         name,
         strict: true,
-        schema: zodToJsonSchema(zodObject),
+        // strict mode requires every property to be required, so optional
+        // fields are sent as required + nullable (see makeJsonSchemaStrict)
+        schema: makeJsonSchemaStrict(zodToJsonSchema(zodObject)),
       },
     },
-    (content) => parseSchema(zodObject, JSON.parse(content)),
+    (content) => {
+      const parsed = JSON.parse(content);
+      try {
+        return parseSchema(zodObject, parsed);
+      } catch {
+        // the model returns null for optional fields in strict mode,
+        // which zod's .optional() does not accept: retry without them
+        return parseSchema(zodObject, stripNullValues(parsed));
+      }
+    },
   );
+}
+
+function stripNullValues(value: unknown): unknown {
+  if (Array.isArray(value)) {
+    return value.map((item) => stripNullValues(item));
+  }
+  if (value !== null && typeof value === "object") {
+    return Object.fromEntries(
+      Object.entries(value)
+        .filter(([, entryValue]) => entryValue !== null)
+        .map(([key, entryValue]) => [key, stripNullValues(entryValue)]),
+    );
+  }
+  return value;
 }

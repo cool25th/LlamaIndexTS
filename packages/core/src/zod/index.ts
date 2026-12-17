@@ -67,5 +67,97 @@ export function zodToJsonSchema(obj: ZodSchema) {
   return zodToJsonSchemaV3(obj as any); // FIXME: use any to avoid type instantiation excessively
 }
 
+const NON_SCHEMA_KEYS = new Set([
+  "const",
+  "default",
+  "enum",
+  "examples",
+  "required",
+]);
+
+function makeNullable(schema: Record<string, any>): Record<string, any> {
+  const { type, enum: enumValues, anyOf, oneOf } = schema;
+  if (typeof type === "string") {
+    if (type === "null") {
+      return schema;
+    }
+    return {
+      ...schema,
+      type: [type, "null"],
+      ...(Array.isArray(enumValues) && !enumValues.includes(null)
+        ? { enum: [...enumValues, null] }
+        : {}),
+    };
+  }
+  if (Array.isArray(type)) {
+    return type.includes("null")
+      ? schema
+      : { ...schema, type: [...type, "null"] };
+  }
+  for (const key of ["anyOf", "oneOf"] as const) {
+    const variants = key === "anyOf" ? anyOf : oneOf;
+    if (Array.isArray(variants)) {
+      const hasNull = variants.some(
+        (variant) =>
+          variant !== null &&
+          typeof variant === "object" &&
+          (variant as Record<string, any>).type === "null",
+      );
+      return hasNull
+        ? schema
+        : { ...schema, [key]: [...variants, { type: "null" }] };
+    }
+  }
+  const { description, ...rest } = schema;
+  return {
+    ...(description !== undefined ? { description } : {}),
+    anyOf: [rest, { type: "null" }],
+  };
+}
+
+/**
+ * Transforms a JSON schema into the strict subset required by providers
+ * such as OpenAI and Groq for structured outputs (`strict: true`):
+ * every object property must be listed in `required` and
+ * `additionalProperties` must be `false`. Properties that were optional
+ * become nullable so the model can still omit a value by returning `null`.
+ */
+export function makeJsonSchemaStrict<T>(schema: T): T {
+  if (Array.isArray(schema)) {
+    return schema.map((item) => makeJsonSchemaStrict(item)) as T;
+  }
+  if (schema === null || typeof schema !== "object") {
+    return schema;
+  }
+
+  const node = schema as Record<string, any>;
+  const result: Record<string, any> = {};
+  for (const [key, value] of Object.entries(node)) {
+    result[key] = NON_SCHEMA_KEYS.has(key)
+      ? value
+      : makeJsonSchemaStrict(value);
+  }
+
+  const properties = result.properties;
+  if (
+    properties !== null &&
+    typeof properties === "object" &&
+    !Array.isArray(properties)
+  ) {
+    const originallyRequired = new Set<string>(
+      Array.isArray(node.required) ? node.required : [],
+    );
+    for (const key of Object.keys(properties)) {
+      if (!originallyRequired.has(key)) {
+        properties[key] = makeNullable(properties[key]);
+      }
+    }
+    result.required = Object.keys(properties);
+    result.additionalProperties = false;
+  }
+
+  return result as T;
+}
+
 // re-export zod
 export { z, z3, z4 };

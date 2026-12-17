@@ -2,6 +2,7 @@ import {
   isZodSchema,
   isZodV3Schema,
   isZodV4Schema,
+  makeJsonSchemaStrict,
   parseSchema,
   safeParseSchema,
   zodToJsonSchema,
@@ -154,6 +155,58 @@ describe("Zod schema utils", () => {
         },
         required: ["profile"],
         additionalProperties: false,
+      });
+    });
+  });
+  describe("makeJsonSchemaStrict", () => {
+    it("makes optional properties required and nullable (v4)", () => {
+      const schema = z4.object({
+        summary: z4.string(),
+        note: z4.string().optional(),
+      });
+      const json = makeJsonSchemaStrict(zodToJsonSchema(schema)) as any;
+      expect(json.required).toEqual(["summary", "note"]);
+      expect(json.additionalProperties).toBe(false);
+      expect(json.properties.summary).toEqual({ type: "string" });
+      expect(json.properties.note).toEqual({ type: ["string", "null"] });
+    });
+
+    it("handles nested objects in arrays (v3)", () => {
+      const schema = z3.object({
+        steps: z3.array(
+          z3.object({
+            id: z3.string(),
+            note: z3.string().optional(),
+          }),
+        ),
+      });
+      const json = makeJsonSchemaStrict(zodToJsonSchema(schema)) as any;
+      const items = json.properties.steps.items;
+      expect(items.required).toEqual(["id", "note"]);
+      expect(items.additionalProperties).toBe(false);
+      expect(items.properties.note).toEqual({ type: ["string", "null"] });
+    });
+
+    it("keeps required nullable properties unchanged", () => {
+      const schema = z4.object({
+        note: z4.string().nullable(),
+      });
+      const json = makeJsonSchemaStrict(zodToJsonSchema(schema)) as any;
+      expect(json.required).toEqual(["note"]);
+      expect(json.properties.note).toEqual({
+        anyOf: [{ type: "string" }, { type: "null" }],
+      });
+    });
+
+    it("adds null to optional enums", () => {
+      const schema = z4.object({
+        color: z4.enum(["red", "green"]).optional(),
+      });
+      const json = makeJsonSchemaStrict(zodToJsonSchema(schema)) as any;
+      expect(json.required).toEqual(["color"]);
+      expect(json.properties.color).toEqual({
+        type: ["string", "null"],
+        enum: ["red", "green", null],
       });
     });
   });
